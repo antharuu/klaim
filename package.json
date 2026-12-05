@@ -74,7 +74,7 @@
     "packageManager": "npm@11.19.0",
     "overrides": {
         "release-it@19.2.4": {
-            "undici": "6.28.1"
+            "undici": "6.29.1"
         }
     }
 }
