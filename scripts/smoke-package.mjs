@@ -36,8 +36,10 @@ function check(name, result, expectedError) {
 }
 
 const names = [
-    "Api", "Cache", "Group", "Hook", "InvalidPathError", "Klaim", "KlaimError",
-    "MissingArgumentError", "RateLimitError", "Registry", "RetryExhaustedError", "Route", "TimeoutError"
+    "Api", "Cache", "CancelledError", "CircuitOpenError", "Group", "Hook", "HttpError",
+    "InvalidPathError", "Klaim", "KlaimError", "MissingArgumentError", "RateLimitError",
+    "Registry", "RetryExhaustedError", "Route", "Stats", "TimeoutError", "ValidationError",
+    "batch", "registerGlobalAfter", "registerGlobalBefore", "resetGlobalMiddlewares", "zodAdapter"
 ];
 const assertions = `
 import assert from "node:assert/strict";
@@ -49,6 +51,17 @@ assert.equal(typeof klaim.Klaim, "object");
 klaim.Cache.i.set("package-smoke", 42);
 assert.equal(klaim.Cache.i.get("package-smoke"), 42);
 klaim.Cache.i.clear();
+klaim.Api.create("smoke", "https://example.invalid", () => klaim.Route.get("list", "/items"));
+globalThis.fetch = async (url) => {
+    assert.equal(url, "https://example.invalid/items");
+    return Response.json({ ok: true });
+};
+(async () => {
+    assert.deepEqual(await klaim.Klaim.smoke.list(), { ok: true });
+})().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});
 `;
 const types = `import { ${names.join(", ")} } from "klaim";
 import type {

@@ -1,5 +1,5 @@
-import {afterEach, beforeEach, describe, expect, expectTypeOf, it} from "vitest";
-import {Api, Group, Registry, Route} from "../src";
+import {afterEach, beforeEach, describe, expect, expectTypeOf, it, vi} from "vitest";
+import {Api, Cache, Group, Klaim, Registry, Route} from "../src";
 import type {IElement, ResponsePolicy} from "../src";
 
 beforeEach(() => Registry.i.reset());
@@ -96,5 +96,53 @@ describe("ResponsePolicy configuration", () => {
         }>();
         const compatible: Pick<IElement, "responsePolicy" | "withResponsePolicy"> = {};
         expect(compatible.withResponsePolicy).toBeUndefined();
+    });
+});
+
+describe("HTTP responses", () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+        Cache.i.clear();
+    });
+
+    it.each([false, true])("rejects unsuccessful statuses and does not cache them (cache=%s)", async cache => {
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(Response.json({message: "temporarily unavailable"}, {status: 503}))
+            .mockResolvedValueOnce(Response.json({ok: true}));
+        vi.stubGlobal("fetch", fetch);
+        Api.create("demo", "https://example.invalid", () => {
+            const route = Route.get("data", "/data").withResponsePolicy("http");
+            if (cache) route.withCache(60);
+        });
+        await expect(Klaim.demo.data()).rejects.toMatchObject({name: "HttpError", status: 503});
+        await expect(Klaim.demo.data()).resolves.toEqual({ok: true});
+        expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("resolves 204 without a JSON parse and never caches POST in HTTP mode", async () => {
+        const fetch = vi.fn(async () => new Response(null, {status: 204}));
+        vi.stubGlobal("fetch", fetch);
+        Api.create("demo", "https://example.invalid", () => {
+            Route.post("save", "/data").withResponsePolicy("http").withCache(60);
+        });
+        await expect(Klaim.demo.save()).resolves.toBeUndefined();
+        await expect(Klaim.demo.save()).resolves.toBeUndefined();
+        expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("retries a transient HTTP error, but not a permanent client error", async () => {
+        vi.useFakeTimers();
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(Response.json({}, {status: 503}))
+            .mockResolvedValueOnce(Response.json({}, {status: 404}));
+        vi.stubGlobal("fetch", fetch);
+        Api.create("demo", "https://example.invalid", () => {
+            Route.get("data", "/data").withResponsePolicy("http").withRetry(3);
+        });
+        const result = expect(Klaim.demo.data()).rejects.toMatchObject({name: "HttpError", status: 404});
+        await vi.runAllTimersAsync();
+        await result;
+        expect(fetch).toHaveBeenCalledTimes(2);
     });
 });

@@ -3,7 +3,6 @@
 ## 📚 Table of Contents
 
 - [Features](#-features)
-- [Next features](#-next-features)
 - [Installation](#-installation)
 - [Usage](#-usage)
   - [Basic API Configuration](#basic-api-configuration)
@@ -125,6 +124,26 @@ Api.create("api", "https://api.example.com", () => {
 });
 ```
 
+### HTTP response handling
+
+Klaim still defaults to its historical JSON behavior. Opt into standard HTTP
+status handling on an API or on a single route:
+
+```typescript
+Api.create("products", "https://api.example.com", () => {
+    Route.get("list", "/products").withRetry(2);
+    Route.delete("remove", "/products/[id]");
+}).withResponsePolicy("http");
+```
+
+Successful JSON responses are decoded as usual; HTTP 204 and 205 resolve to
+`undefined`. Non-success statuses reject with `HttpError` (see `error.status`).
+With retries enabled, transient statuses (408, 429 and 5xx) on idempotent methods
+may be retried; permanent client errors and non-idempotent methods are not
+retried by default in this mode. If attempts are exhausted, the original
+`HttpError` is available as the `cause` of `RetryExhaustedError`. Failed responses
+aren't cached in HTTP mode, and only GETs are eligible for caching.
+
 ### Groups
 
 Klaim provides powerful grouping capabilities for both APIs and routes. Groups can be used to organize related elements,
@@ -181,6 +200,13 @@ Api.create("hello", "https://api.example.com/", () => {
 const users = await Klaim.hello.users.list();
 const product = await Klaim.hello.products.getOne({id: 1});
 ```
+
+Give routes unique names inside each group or API. Re-registering the exact same
+path logs a warning before replacing the old definition. Different groups can
+use the same API name: `Klaim.one.service.info()` and `Klaim.two.service.info()`
+stay independent. For registry lookups, `Registry.i.getApi("one.service")` selects
+an exact path. If an unqualified nested name matches more than one API,
+Klaim reports the full paths instead of picking one arbitrarily.
 
 #### Nested Groups
 

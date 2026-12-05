@@ -3,11 +3,12 @@ import { checkCircuitBreaker, reportCircuitBreakerResult } from "../tools/circui
 import { dedupe } from "../tools/dedupe";
 import fetchWithCache, { FetchCacheOptions } from "../tools/fetchWithCache";
 import { checkRateLimit, getTimeUntilNextRequest } from "../tools/rateLimit";
+import { readResponse } from "../tools/readResponse";
 import { runWithTimeout } from "../tools/timeout";
 
 import { Cache } from "./Cache";
-import { ICallback, ICallbackAfterArgs, ICallbackBeforeArgs, IElement } from "./Element";
-import { CancelledError, CircuitOpenError, InvalidPathError, MissingArgumentError, RateLimitError, RetryExhaustedError } from "./errors";
+import { ICallback, ICallbackAfterArgs, ICallbackBeforeArgs, IElement, ResponsePolicy } from "./Element";
+import { CancelledError, CircuitOpenError, HttpError, InvalidPathError, MissingArgumentError, RateLimitError, RetryExhaustedError } from "./errors";
 import { Hook } from "./Hook";
 import { Registry } from "./Registry";
 
@@ -307,14 +308,7 @@ export async function callApi<T> (
     token?: CancelToken
 ): Promise<T> {
     const startTime = Date.now();
-    const parentParts = parent.split(".");
-    let api: IElement | undefined;
-
-    for (let i = 0; i < parentParts.length; i++) {
-        const potentialApiName = parentParts[i];
-        api = Registry.i.getApi(potentialApiName);
-        if (api) break;
-    }
+    const api = Registry.i.getApi(parent);
 
     if (!element || !api || element.type !== "route" || api.type !== "api") {
         throw new InvalidPathError(`${parent}.${element.name}`);
@@ -409,6 +403,7 @@ export async function callApi<T> (
  * @param cacheOptions - Captured cache settings, or undefined to bypass the cache
  * @param url - The URL to fetch from
  * @param config - Fetch configuration options
+ * @param policy - Response decoding policy
  * @param assertActive - Attempt terminal guard, absent without timeout
  * @returns Promise resolving to the parsed response
  */
@@ -416,6 +411,7 @@ async function fetchData (
     cacheOptions: FetchCacheOptions | undefined,
     url: string,
     config: RequestInit,
+    policy: ResponsePolicy,
     assertActive?: () => void
 ): Promise<unknown> {
     assertActive?.();
@@ -426,7 +422,7 @@ async function fetchData (
     } else {
         const rawResponse = await fetch(url, config);
         assertActive?.();
-        const data: unknown = await rawResponse.json();
+        const data = await readResponse(rawResponse, policy);
         assertActive?.();
         return data;
     }
@@ -439,6 +435,7 @@ async function fetchData (
  * @param cacheOptions - Captured cache settings, or undefined to bypass the cache
  * @param url - The URL to fetch from
  * @param config - Fetch configuration options
+ * @param policy - Response decoding policy
  * @param token - Cancellation token owned by the exposed `.cancel()` API, if any
  * @returns Promise resolving to the parsed response
  */
@@ -446,10 +443,11 @@ async function fetchCancellable (
     cacheOptions: FetchCacheOptions | undefined,
     url: string,
     config: RequestInit,
+    policy: ResponsePolicy,
     token?: CancelToken
 ): Promise<unknown> {
-    if (!token) return fetchData(cacheOptions, url, config);
-    const request = fetchData(cacheOptions, url, config, (): void => token.assertActive());
+    if (!token) return fetchData(cacheOptions, url, config, policy);
+    const request = fetchData(cacheOptions, url, config, policy, (): void => token.assertActive());
     return Promise.race([ request, token.whenCancelled() ]);
 }
 
@@ -483,9 +481,15 @@ async function fetchWithRetry (
     cacheState?: { hit: boolean }
 ): Promise<unknown> {
     const method = typeof config.method === "string" ? config.method.toUpperCase() : "GET";
-    if (method === "GET") {
+    if (method === "GET" && !config.signal) {
         const dedupeKey = buildDedupeKey(parent, route.name, url, config);
-        return dedupe(dedupeKey, () => executeFetchWithRetry(api, route, url, config, parent, token, cacheState));
+        const result = await dedupe(dedupeKey, token, async sharedToken => {
+            const sharedCache = { hit: false };
+            const data = await executeFetchWithRetry(api, route, url, config, parent, sharedToken, sharedCache);
+            return { data, cacheHit: sharedCache.hit };
+        });
+        if (cacheState) cacheState.hit = result.cacheHit;
+        return result.data;
     }
     return executeFetchWithRetry(api, route, url, config, parent, token, cacheState);
 }
@@ -545,12 +549,14 @@ async function executeFetchWithRetry (
     token?: CancelToken,
     cacheState?: { hit: boolean }
 ): Promise<unknown> {
-    const cacheDuration = route.cache || api.cache;
+    const policy = route.responsePolicy ?? api.responsePolicy ?? "legacy";
+    const method = typeof config.method === "string" ? config.method.toUpperCase() : "GET";
+    const cacheDuration = policy === "http" && method !== "GET" ? false : route.cache || api.cache;
     const cacheOptions: FetchCacheOptions | undefined = cacheDuration
         ? {
             ttl: cacheDuration * 1000,
             namespace: `${parent}.${route.name}`,
-            policy: route.responsePolicy ?? api.responsePolicy ?? "legacy",
+            policy,
             /**
              * Marks the shared cache-state holder when this cached fetch resolves from cache.
              */
@@ -559,7 +565,16 @@ async function executeFetchWithRetry (
             }
         }
         : undefined;
-    const maxRetries = (route.retry || api.retry) || 0;
+    const attemptsConfigured = route.retry === false ? api.retry || 0 : route.retry;
+    const maxRetries = policy === "http" && ![
+        "GET",
+        "HEAD",
+        "OPTIONS",
+        "PUT",
+        "DELETE"
+    ].includes(method)
+        ? 0
+        : attemptsConfigured;
     const timeoutCfg = route.timeout || api.timeout;
     const init: RequestInit = config;
     const callerSignal = init.signal;
@@ -619,14 +634,20 @@ async function executeFetchWithRetry (
             }
             response = timeoutCfg
                 ? await runWithTimeout(
-                    (signal, assertActive) => fetchData(cacheOptions, url, { ...init, signal }, assertActive),
+                    (signal, assertActive) => fetchData(cacheOptions, url, { ...init, signal }, policy, assertActive),
                     timeoutCfg,
                     callerSignal,
                     token && ((abort): void => token.bindAbort(abort))
                 )
-                : await fetchCancellable(cacheOptions, url, init, token);
+                : await fetchCancellable(cacheOptions, url, init, policy, token);
             success = true;
         } catch (error: unknown) {
+            token?.assertActive();
+            const permanent = error instanceof HttpError && error.status < 500 && ![ 408, 429 ].includes(error.status);
+            if (permanent) {
+                if (breakerConfig) reportCircuitBreakerResult(breakerKey, breakerConfig, true);
+                throw error;
+            }
             attempt++;
             if (attempt > maxRetries) {
                 if (breakerConfig) reportCircuitBreakerResult(breakerKey, breakerConfig, false);

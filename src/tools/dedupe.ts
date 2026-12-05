@@ -1,70 +1,60 @@
-/**
- * In-flight request coalescing (a.k.a. request deduplication).
- *
- * When several callers trigger the exact same idempotent request (same
- * route, same URL, same params) while a first call for that key is still
- * pending, the extra callers are handed the very same {@link Promise}
- * instead of firing a redundant network call. This is only ever safe for
- * side-effect-free requests: mutating methods (POST/PUT/PATCH/DELETE) must
- * never be coalesced, since replaying/sharing them could silently drop a
- * write or double-apply one from the caller's point of view.
- *
- * The tracking {@link Map} only ever holds *pending* promises: as soon as a
- * tracked promise settles (fulfilled or rejected), its entry is removed so
- * that the next call for that key performs a fresh request. This guarantees
- * a failure never sticks around and permanently blocks subsequent attempts.
- */
+import { CancelToken, createCancelToken } from "./cancelToken";
 
-/** Registry of in-flight promises, keyed by a caller-provided dedup key. */
-const inFlightRequests: Map<string, Promise<unknown>> = new Map();
+type InFlight = {
+    promise: Promise<unknown>;
+    token: CancelToken;
+    subscribers: number;
+    settled: boolean;
+};
+
+const inFlightRequests = new Map<string, InFlight>();
 
 /**
- * Coalesces concurrent calls sharing the same key into a single execution.
+ * Shares an in-flight request without sharing the cancellation of its callers.
  *
- * If a request for `key` is already in flight, its pending promise is
- * returned as-is to the caller (no new invocation of `run`). Otherwise
- * `run` is invoked once, its promise is tracked under `key`, and the entry
- * is removed the moment it settles - whether it resolves or rejects - so a
- * failed request never leaves the key permanently stuck.
- *
- * @template T - The type of value produced by the deduplicated operation
- * @param key - Unique identifier for the logical request (route + resolved URL/params)
- * @param run - Factory invoked at most once per in-flight window to perform the actual request
- * @returns Promise resolving/rejecting exactly like the single underlying call
- * @example
- * ```typescript
- * // Two concurrent identical GETs share one network call
- * const [a, b] = await Promise.all([
- *   dedupe("api.users:/users?id=1", () => fetch("/users?id=1")),
- *   dedupe("api.users:/users?id=1", () => fetch("/users?id=1"))
- * ]);
- * ```
+ * @param key - Identity of the effective GET request
+ * @param caller - Cancellation token of this subscriber
+ * @param run - Starts the shared operation with its own cancellation token
+ * @returns The result for this caller
  */
-export function dedupe<T> (key: string, run: () => Promise<T>): Promise<T> {
-    const existing = inFlightRequests.get(key);
-    if (existing) {
-        return existing as Promise<T>;
+export function dedupe<T> (
+    key: string,
+    caller: CancelToken | undefined,
+    run: (token: CancelToken) => Promise<T>
+): Promise<T> {
+    caller?.assertActive();
+    let entry = inFlightRequests.get(key);
+
+    if (!entry) {
+        const token = createCancelToken(() => new Error("All callers cancelled"));
+        const shared: InFlight = {
+            token,
+            subscribers: 0,
+            settled: false,
+            promise: run(token).finally(() => {
+                shared.settled = true;
+                if (inFlightRequests.get(key) === shared) inFlightRequests.delete(key);
+            })
+        };
+        inFlightRequests.set(key, shared);
+        entry = shared;
     }
 
-    const promise = run().finally(() => {
-        // Only ever clears our own entry; a newer request may have already
-        // replaced it under the same key once this one settled.
-        if (inFlightRequests.get(key) === promise) {
-            inFlightRequests.delete(key);
+    const shared = entry;
+    shared.subscribers++;
+    caller?.bindAbort(reason => {
+        if (shared.settled) return;
+        if (--shared.subscribers === 0) {
+            if (inFlightRequests.get(key) === shared) inFlightRequests.delete(key);
+            shared.token.cancel(reason);
         }
     });
-
-    inFlightRequests.set(key, promise);
-    return promise;
+    const data = shared.promise as Promise<T>;
+    return (caller ? Promise.race([ data, caller.whenCancelled() ]) : data)
+        .finally(() => caller?.bindAbort(undefined));
 }
 
-/**
- * Removes all tracked in-flight entries.
- *
- * Intended for test isolation between suites; not meant to be called from
- * application code, since it would let genuinely in-flight requests be
- * re-issued by subsequent callers.
- */
+/** Clears the in-flight registry between test runs. */
 export function clearInFlightRequests (): void {
     inFlightRequests.clear();
 }

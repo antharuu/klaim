@@ -67,6 +67,9 @@ export class Registry {
         }
 
         const key = this.getElementKey(element);
+        if (this._elements.has(key)) {
+            console.warn(`[Klaim] "${key}" is already registered; the new definition replaces it. Choose a different name if both are needed.`);
+        }
         this._elements.set(key, element);
 
         if (element.type === "api" || element.type === "group") {
@@ -131,6 +134,9 @@ export class Registry {
 
         element.parent = this.getFullPath(this._currentParent);
         const key = this.getElementKey(element);
+        if (this._elements.has(key)) {
+            console.warn(`[Klaim] "${key}" is already registered; the new definition replaces it. Choose a different name if both are needed.`);
+        }
         this._elements.set(key, element);
 
         this.addToKlaimRoute(element);
@@ -240,12 +246,13 @@ export class Registry {
     public getApi (name: string): IElement | undefined {
         const element = this._elements.get(name);
         if (!element) {
-            for (const [ key, el ] of this._elements.entries()) {
-                if (el.type === "api" && key.endsWith(`.${name}`)) {
-                    return el;
-                }
+            if (name.includes(".")) return undefined;
+            const matches = [ ...this._elements.entries() ].filter(([ key, candidate ]) => candidate.type === "api" && key.endsWith(`.${name}`));
+            if (matches.length > 1) {
+                const paths = matches.map(([ key ]) => key).sort().join(", ");
+                throw new Error(`API "${name}" is ambiguous. Use a full path: ${paths}.`);
             }
-            return undefined;
+            return matches[0]?.[1];
         }
 
         if (element.type === "api") return element;

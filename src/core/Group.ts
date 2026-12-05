@@ -81,13 +81,14 @@ export class Group extends Element {
         Registry.i.setCurrentParent(fullName);
 
         // Execute the callback in the group's context
-        callback();
-
-        // Restore the previous parent or clear if none
-        if (previousParent) {
-            Registry.i.setCurrentParent(Registry.i.getFullPath(previousParent));
-        } else {
-            Registry.i.clearCurrentParent();
+        try {
+            callback();
+        } finally {
+            if (previousParent) {
+                Registry.i.setCurrentParent(Registry.i.getFullPath(previousParent));
+            } else {
+                Registry.i.clearCurrentParent();
+            }
         }
 
         return group;
