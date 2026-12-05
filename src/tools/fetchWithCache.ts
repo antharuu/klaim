@@ -1,12 +1,13 @@
 import { Cache } from "../core/Cache";
 
 import hashStr from "./hashStr";
+import { readResponse } from "./readResponse";
 
 /** Options for cached fetches. Durations are in milliseconds. */
 export interface FetchCacheOptions {
     ttl?: number;
     namespace?: string;
-    /** Cache identity only; HTTP decoding is implemented separately. */
+    /** Behavior for status codes and response decoding. */
     policy?: "legacy" | "http";
     /** Throws the runner's memorized terminal error; absent is a no-op. */
     assertActive?: () => void;
@@ -59,7 +60,7 @@ export default async function (
     assertActive?.();
     const response = await fetch(input, init);
     assertActive?.();
-    const data: unknown = await response.json();
+    const data = await readResponse(response, options?.policy);
 
     assertActive?.();
     Cache.i.set(cacheKey, data, ttl, options?.namespace);

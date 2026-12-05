@@ -25,6 +25,7 @@ export type {
 export {
     CancelledError,
     CircuitOpenError,
+    HttpError,
     InvalidPathError,
     KlaimError,
     MissingArgumentError,

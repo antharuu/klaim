@@ -65,13 +65,14 @@ export class Api extends Element {
         Registry.i.setCurrentParent(apiFullPath);
 
         // Execute callback inside API context
-        callback();
-
-        // Important: Only restore parent context after route creation
-        if (currentParent) {
-            Registry.i.setCurrentParent(Registry.i.getFullPath(currentParent));
-        } else {
-            Registry.i.clearCurrentParent();
+        try {
+            callback();
+        } finally {
+            if (currentParent) {
+                Registry.i.setCurrentParent(Registry.i.getFullPath(currentParent));
+            } else {
+                Registry.i.clearCurrentParent();
+            }
         }
 
         return api;

@@ -167,3 +167,18 @@ export class ValidationError extends KlaimError {
         this.cause = cause;
     }
 }
+
+/** A non-success HTTP response when the HTTP response policy is enabled. */
+export class HttpError extends KlaimError {
+    public readonly status: number;
+
+    /**
+     * @param status - HTTP status code
+     * @param statusText - HTTP status description, if provided by the server
+     */
+    public constructor (status: number, statusText: string) {
+        super(`HTTP ${status}${statusText ? ` ${statusText}` : ""}`);
+        this.name = "HttpError";
+        this.status = status;
+    }
+}
