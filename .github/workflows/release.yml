@@ -1,0 +1,168 @@
+name: Release Klaim
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/*jsr*"
+      - "scripts/release-plan*"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "auto uses a prepared version, otherwise bumps patch"
+        type: choice
+        required: true
+        default: auto
+        options: [auto, patch, minor, major]
+
+permissions: {}
+
+# Serialize automatic and manual releases without dropping pending merges.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('klaim-release-preview-{0}', github.event.pull_request.number) || 'klaim-release' }}
+  queue: max
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version || steps.preview.outputs.version }}
+      reserved: ${{ steps.plan.outputs.reserved }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24.21.0'
+          package-manager-cache: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: '2.9.6'
+      - id: preview
+        if: github.event_name == 'pull_request'
+        run: |
+          node --test scripts/release-plan-selftest.mjs
+          node -e 'process.stdout.write("version=" + require("./package.json").version + "\n")' >> "$GITHUB_OUTPUT"
+      - id: plan
+        if: github.event_name != 'pull_request'
+        name: Resolve release version and validate inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: ${{ inputs.bump || 'auto' }}
+        run: |
+          node --test scripts/release-plan-selftest.mjs
+          node scripts/release-plan.mjs plan "$RELEASE_MODE"
+      - name: Test and stage both packages
+        if: steps.plan.outputs.version != '' || steps.preview.outputs.version != ''
+        env:
+          VERSION: ${{ steps.plan.outputs.version || steps.preview.outputs.version }}
+          npm_config_ignore_scripts: 'true'
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/release-plan.mjs version "$VERSION"
+          npm run lint
+          npm run typecheck
+          npm test -- --run
+          npm run build
+          npm run test:package
+
+          artifacts="$RUNNER_TEMP/klaim-artifacts"
+          mkdir "$artifacts"
+          npm pack --pack-destination "$artifacts"
+          node scripts/stage-jsr.mjs "$artifacts/jsr" "$VERSION"
+          bash scripts/check-jsr.sh "$artifacts/jsr"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: steps.plan.outputs.version != ''
+        with:
+          name: klaim-release-${{ github.run_id }}
+          path: ${{ runner.temp }}/klaim-artifacts
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: prepare
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.prepare.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      RESERVED: ${{ needs.prepare.outputs.reserved }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24.21.0'
+          package-manager-cache: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: '2.9.6'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: klaim-release-${{ github.run_id }}
+          path: ${{ runner.temp }}/klaim-artifacts
+      - name: Check registries and reserve the exact version for this run
+        id: availability
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          found="$(mktemp)"
+          GITHUB_OUTPUT="$found" node scripts/release-plan.mjs probe "$VERSION"
+          if [[ "$RESERVED" != true ]]; then
+            if grep -q '=true$' "$found"; then
+              echo "::error::$tag already exists on a registry; refusing to publish."
+              exit 1
+            fi
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$tag" -m "Klaim release run $GITHUB_RUN_ID" "$GITHUB_SHA"
+            git -c credential.helper= -c credential.helper='!gh auth git-credential' \
+              push origin "refs/tags/$tag:refs/tags/$tag"
+          fi
+          cat "$found" >> "$GITHUB_OUTPUT"
+      - name: Publish to npm using trusted publishing
+        if: steps.availability.outputs.npm == 'false'
+        env:
+          npm_config_ignore_scripts: 'true'
+          npm_config_registry: https://registry.npmjs.org
+        run: |
+          test "$(npm --version | cut -d. -f1)" -ge 11
+          npm publish "$RUNNER_TEMP/klaim-artifacts/klaim-$VERSION.tgz" --provenance
+      - name: Publish to JSR using trusted publishing
+        if: steps.availability.outputs.jsr == 'false'
+        working-directory: ${{ runner.temp }}/klaim-artifacts/jsr
+        run: deno publish --sloppy-imports
+      - name: Confirm both registries before announcing the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          found="$(mktemp)"
+          for attempt in {1..12}; do
+            : > "$found"
+            GITHUB_OUTPUT="$found" node scripts/release-plan.mjs probe "$VERSION"
+            if grep -qx 'npm=true' "$found" && grep -qx 'jsr=true' "$found"; then
+              tag="v$VERSION"
+              if ! gh release view "$tag" --json isDraft --jq '.isDraft == false' | grep -qx true; then
+                gh release create "$tag" --verify-tag --generate-notes --title "Klaim $VERSION"
+              fi
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Version not yet visible on both registries. Rerun all jobs to resume $VERSION."
+          exit 1

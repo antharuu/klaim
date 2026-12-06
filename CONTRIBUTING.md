@@ -72,3 +72,26 @@ Please adhere to the coding standards used in the project. This includes followi
 ## Commit Messages
 
 Write clear and concise commit messages. Follow the convention:
+
+## Maintainer releases
+
+A push to `main` (including a merged PR) starts **Actions → Release Klaim**.
+The workflow tests the merged revision, the packed npm install and the staged
+JSR entry point before publishing either package. It publishes the version
+already prepared in both manifests if it is newer than the registries and Git
+tags (initially 2.1.0); otherwise it publishes the next patch. Git tags and
+registry versions, not release-only edits to `main`, record published versions.
+
+For a minor or major release, select **Run workflow → main** and choose
+`minor` or `major` in the same workflow. To ship a breaking change directly as
+a major release on merge, set both version manifests to the intended major in
+the PR. If a release fails after reserving a tag, use **Re-run all jobs** on
+that same run; it keeps the version and publishes only to the missing registry.
+An older revision is never released after a newer revision has published.
+
+Initial setup: configure the npm package `klaim` to trust repository
+`antharuu/klaim`, workflow filename `release.yml`, with direct publish enabled.
+The JSR package `@antharuu/klaim` must be linked to the same repository.
+No long-lived npm or JSR token is required. Leave the legacy scheduled and
+manual release workflows disabled, and do not mix the old local
+`npm run release*` commands with this workflow.
