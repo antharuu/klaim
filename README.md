@@ -4,9 +4,10 @@
 
 - [Features](#-features)
 - [Installation](#-installation)
+- [Quickstart](#quickstart)
 - [Usage](#-usage)
-  - [Basic API Configuration](#basic-api-configuration)
   - [Route Definition](#route-definition)
+  - [HTTP response handling](#http-response-handling)
   - [Request Handling](#request-handling)
   - [Groups](#groups)
     - [API Groups](#api-groups)
@@ -52,45 +53,41 @@
 
 ## 📥 Installation
 
-Install Klaim via npm:
+Use the command for your package manager:
 
 ```sh
-// Using npm
+# npm
 npm install klaim
 
-// Using bun
+# Bun
 bun add klaim
 
-// Using deno
-deno add @antharuu/klaim
+# Deno
+deno add jsr:@antharuu/klaim
 ```
 
-## 🛠 Usage
+## Quickstart
 
-### Basic API Configuration
-
-First, set up the API configuration. Define the API and its base URL.
+Name an API, give a route a name, then call it as `Klaim.apiName.routeName()`:
 
 ```typescript
-import {Api, Route} from 'klaim';
-// For deno: import { Api, Route } from "@antharuu/klaim";
+import { Api, Klaim, Route } from "klaim";
+// Deno: use "@antharuu/klaim" instead of "klaim" after the install command above.
 
-// Your simple Todo type
-type Todo = {
-    userId: number;
-    id: number;
-    title: string;
-    completed: boolean;
-};
-
-// Create a new API with the name "hello" and the base URL "https://jsonplaceholder.typicode.com/"
-Api.create("hello", "https://jsonplaceholder.typicode.com/", () => {
-    // Define routes for the API
-    Route.get<Todo[]>("listTodos", "todos");
-    Route.get<Todo>("getTodo", "todos/[id]");
-    Route.post<Todo>("addTodo", "todos");
+Api.create("todos", "https://jsonplaceholder.typicode.com", () => {
+    Route.get("getOne", "/todos/[id]");
 });
+
+const todo = await Klaim.todos.getOne({ id: 1 });
+console.log(todo.title);
 ```
+
+This sends a GET request to `/todos/1`. The route name (`getOne`) stays the same
+even if you change the URL. Use a TypeScript module that supports top-level
+`await`, or put the call inside an async function. To check the shape of the returned
+JSON at runtime, see [Response Validation](#response-validation).
+
+## 🛠 Usage
 
 ### Route Definition
 
@@ -105,10 +102,10 @@ Api.create("api", "https://api.example.com", () => {
     // GET route with URL parameter
     Route.get("getUser", "/users/[id]");
 
-    // POST route with custom headers and body
+    // Define a POST route; pass the body when calling it.
     Route.post("createUser", "/users", {
         "Content-Type": "application/json"
-    }, {userId: 1, name: "John Doe"});
+    });
 
     // PUT route with parameter
     Route.put("updateUser", "/users/[id]");
@@ -154,7 +151,7 @@ share configuration, and maintain a clean structure in your application.
 Organize multiple APIs that serve related purposes:
 
 ```typescript
-import {Group, Api, Route} from 'klaim';
+import {Group, Api, Klaim, Route} from 'klaim';
 
 // Create a group for user-related services
 Group.create("userServices", () => {
@@ -184,9 +181,9 @@ Organize routes within an API into logical groups:
 Api.create("hello", "https://api.example.com/", () => {
     // Group user-related routes
     Group.create("users", () => {
-        Route.get<User[]>("list", "/users");
-        Route.get<User>("getOne", "/users/[id]");
-        Route.post<User>("create", "/users");
+        Route.get("list", "/users");
+        Route.get("getOne", "/users/[id]");
+        Route.post("create", "/users");
     }).withCache(60);  // Cache all user routes for 60 seconds
 
     // Group product-related routes
@@ -244,44 +241,57 @@ await Klaim.services.external.weather.forecast({city: "Paris"});
 
 #### Group Configuration
 
-Groups can share configuration among all their members:
+Group settings such as caching and retries can be shared by sibling APIs.
+For request and response middleware, attach hooks to the routes that need them:
+`before` and `after` do not flow from an API group through its APIs to nested
+routes. For a fixed header used by every route in one API, pass it as the fourth
+argument to `Api.create`. For a token read at request time, reuse a route hook
+rather than registering it globally.
 
 ```typescript
-Group.create("apis", () => {
-    Api.create("service1", "https://api1.example.com", () => {
-        Route.get("test", "/test");
+import { Api, Group, Route } from "klaim";
+import type { ICallbackBeforeArgs } from "klaim";
+
+function addAuthHeader({ config }: ICallbackBeforeArgs) {
+    const headers = new Headers(config.headers as HeadersInit);
+    // Replace this example value with a token from your application's session.
+    headers.set("Authorization", "Bearer example-token");
+    return { config: { ...config, headers } };
+}
+
+Group.create("services", () => {
+    Api.create("account", "https://account.example.com", () => {
+        Route.get("profile", "/profile").before(addAuthHeader);
     });
 
-    Api.create("service2", "https://api2.example.com", () => {
-        Route.get("test", "/test");
+    Api.create("catalog", "https://catalog.example.com", () => {
+        Route.get("list", "/items");
     });
-})
-    .withCache(60)  // Enable caching for all APIs
-    .withRetry(3)   // Enable retries for all APIs
-    .before(({config}) => {  // Add authentication for all APIs
-        config.headers.Authorization = `Bearer ${getToken()}`;
-    })
-    .after(({data}) => {  // Process all responses
-        logResponse(data);
-    });
+}).withRetry(3);
 ```
+
+Only `services.account.profile()` receives the authorization header.
 
 ### Request Handling
 
-Handle requests using the defined routes:
+Pass path parameters in the first argument and a request body in the second:
 
 ```typescript
-import {Klaim} from 'klaim';
-// For deno: import { Klaim } from "@antharuu/klaim";
+import { Api, Klaim, Route } from "klaim";
 
-// Make a request to the "listTodos" route
-const listOfTodos = await Klaim.hello.listTodos<Todo[]>();
+Api.create("hello", "https://jsonplaceholder.typicode.com", () => {
+    Route.get("listTodos", "/todos");
+    Route.get("getTodo", "/todos/[id]");
+    Route.post("addTodo", "/todos");
+});
 
-// Make a request to the "getTodo" route with the parameter "id"
-const todo = await Klaim.hello.getTodo<Todo>({id: 1});
-
-// Make a request to the "addTodo" route
-const newTodo = await Klaim.hello.addTodo<Todo>({}, {title: "New Todo", completed: false, userId: 1});
+const listOfTodos = await Klaim.hello.listTodos();
+const todo = await Klaim.hello.getTodo({ id: 1 });
+const newTodo = await Klaim.hello.addTodo({}, {
+    title: "New Todo",
+    completed: false,
+    userId: 1
+});
 ```
 
 ### Middleware Usage
@@ -292,15 +302,15 @@ and `after` middleware to process responses:
 ```typescript
 Api.create("hello", "https://jsonplaceholder.typicode.com/", () => {
     // With before middleware
-    Route.get<Todo>("getRandomTodo", "todos")
+    Route.get("getRandomTodo", "todos")
         .before(({url}) => {
             const random = Math.floor(Math.random() * 10) + 1;
             return {url: `${url}/${random}`};
         });
 
     // With after middleware
-    Route.get<Todo>("getFirstTodo", "todos")
-        .after(({data: [first]}) => ({data: first}));
+    Route.get("getFirstTodo", "todos")
+        .after(({ data }) => ({ data: Array.isArray(data) ? data[0] : data }));
 });
 ```
 
@@ -336,19 +346,15 @@ single callback replaced if called again).
 
 For a single route call, the full order is:
 
-1. **global before** middlewares (registration order, each fed the previous result)
-2. *(api-level `before`, if the API used `.before(...)` — see note below)*
-3. **route before** (the existing local `.before(...)` hook)
-4. network request execution
-5. **route after** (the existing local `.after(...)` hook)
-6. *(api-level `after`, if the API used `.after(...)` — see note below)*
-7. **global after** middlewares (registration order, each fed the previous result)
+1. **Global before** hooks (registration order).
+2. **Route before** hook.
+3. Network request.
+4. **Route after** hook.
+5. **Global after** hooks (registration order).
 
-> **Known limitation:** as of this version, an API-level `before`/`after` (set with
-> `Api.create(...).before(...)` directly on the API, as opposed to on one of its routes) is
-> stored but not invoked during a request — only the route-level `before`/`after` runs. This is
-> a pre-existing behavior, unrelated to global middleware, and is documented here for
-> transparency rather than fixed by this feature.
+`before` and `after` registered on an API are not invoked by its routes.
+Register them on a route when they should apply only to that route, or use
+the global hooks for behavior intended for every API.
 
 ### Hook Subscription
 
@@ -411,13 +417,13 @@ You can enable caching on individual routes:
 ```typescript
 Api.create("hello", "https://jsonplaceholder.typicode.com/", () => {
     // Get a list of todos with default cache duration (20 seconds)
-    Route.get<Todo[]>("listTodos", "todos").withCache();
+    Route.get("listTodos", "todos").withCache();
 
     // Get a specific todo by id with custom cache duration (300 seconds)
-    Route.get<Todo>("getTodo", "todos/[id]").withCache(300);
+    Route.get("getTodo", "todos/[id]").withCache(300);
 
     // Add a new todo (no cache)
-    Route.post<Todo>("addTodo", "todos");
+    Route.post("addTodo", "todos");
 });
 ```
 
@@ -450,9 +456,9 @@ You can also enable caching for all routes defined within an API:
 ```typescript
 Api.create("hello", "https://jsonplaceholder.typicode.com/", () => {
     // Define routes for the API
-    Route.get<Todo[]>("listTodos", "todos");
-    Route.get<Todo>("getTodo", "todos/[id]");
-    Route.post<Todo>("addTodo", "todos");
+    Route.get("listTodos", "todos");
+    Route.get("getTodo", "todos/[id]");
+    Route.post("addTodo", "todos");
 }).withCache(); // Enable default cache duration (20 seconds) for all routes
 ```
 
@@ -625,6 +631,7 @@ Enable validation on individual routes:
 
 ```typescript
 import * as yup from 'yup';
+import { Api, Klaim, Route } from 'klaim';
 
 // Define the schema using Yup
 const todoSchema = yup.object().shape({
@@ -636,14 +643,14 @@ const todoSchema = yup.object().shape({
 
 Api.create("hello", "https://jsonplaceholder.typicode.com/", () => {
     // Get a specific todo by id with validation
-    Route.get<Todo>("getTodo", "todos/[id]").validate(todoSchema);
+    Route.get("getTodo", "todos/[id]").validate(todoSchema);
 });
 
 // This request will fail because the id is out of range
-const todoFail = await Klaim.hello.getTodo<Todo>({id: 15});
+const todoFail = await Klaim.hello.getTodo({id: 15});
 
 // This request will succeed
-const todo = await Klaim.hello.getTodo<Todo>({id: 1});
+const todo = await Klaim.hello.getTodo({id: 1});
 ```
 
 #### Using Zod for Validation
@@ -669,15 +676,15 @@ const todoSchema = z.object({
 
 Api.create("hello", "https://jsonplaceholder.typicode.com/", () => {
     // Get a specific todo by id with validation
-    Route.get<Todo>("getTodo", "todos/[id]").validate(zodAdapter(todoSchema));
+    Route.get("getTodo", "todos/[id]").validate(zodAdapter(todoSchema));
 });
 
 // This request will fail because the id is out of range,
 // throwing a ValidationError with the zod issues as `cause`
-const todoFail = await Klaim.hello.getTodo<Todo>({id: 15});
+const todoFail = await Klaim.hello.getTodo({id: 15});
 
 // This request will succeed
-const todo = await Klaim.hello.getTodo<Todo>({id: 1});
+const todo = await Klaim.hello.getTodo({id: 1});
 ```
 
 ### Pagination
@@ -749,17 +756,9 @@ const [todosResult, userResult] = await batch([
 
 ## 📢 Project Status
 
-Klaim is now considered **feature complete**. The library has reached a state where it provides all the core functionality originally envisioned *(even more)*, and no new features are currently planned.
-
-However, this doesn't mean the project is abandoned:
-
-- **Bug fixes and maintenance** will continue to be addressed
-- **Issues** remain open for bug reports and suggestions
-- **Pull requests** are welcome if you'd like to contribute additional features or improvements
-
-If you have ideas for new features that would enhance Klaim, please feel free to open an issue to discuss them. Collaborative contributions through pull requests are especially appreciated!
-
-Thank you for your interest in this project. I personally will be moving on to focus on other libraries, but I'm grateful for all the support and feedback the community has provided.
+Klaim is maintained with a focus on simple route calls, clear diagnostics, and
+backwards compatibility. Bug reports and suggestions are welcome in
+[GitHub Issues](https://github.com/antharuu/klaim/issues).
 
 ## 🤝 Contributing
 

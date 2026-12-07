@@ -65,7 +65,7 @@ globalThis.fetch = async (url) => {
 `;
 const types = `import { ${names.join(", ")} } from "klaim";
 import type {
-    IArgs, IBody, ICallbackAfterArgs, ICallbackBeforeArgs, ICallbackCallArgs,
+    CancellablePromise, IArgs, IBody, ICallbackAfterArgs, ICallbackBeforeArgs, ICallbackCallArgs,
     IElement, IHeaders, IPaginationConfig, IRateLimitConfig, ITimeoutConfig
 } from "klaim";
 export const values = { ${names.join(", ")} };
@@ -75,6 +75,13 @@ export const api: IElement = Api.create("smoke", "https://example.invalid", () =
     Route.get("list", "/items");
 });
 export const headers: IHeaders = { Accept: "application/json" };
+// Compile both documented route call signatures against the packed declarations.
+export function routeCalls () {
+    const normal: CancellablePromise<unknown> = Klaim.smoke.list({ id: 1 });
+    const withBody: CancellablePromise<unknown> = Klaim.smoke.create({}, { name: "example" });
+    const paginated: CancellablePromise<unknown> = Klaim.smoke.list(2, { id: 1 });
+    return { normal, withBody, paginated };
+}
 `;
 
 try {
