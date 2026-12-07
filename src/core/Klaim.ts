@@ -52,6 +52,7 @@ export interface CancellablePromise<T> extends Promise<T> {
  * @template T - The type of data returned by the route
  */
 export type RouteFunction<T = any> = {
+    (args?: IArgs, body?: IBody): CancellablePromise<T>;
     (offset?: number, args?: IArgs, body?: IBody): CancellablePromise<T>;
     /**
      * Invalidates every cached entry for this route (all parameterized variants included).
