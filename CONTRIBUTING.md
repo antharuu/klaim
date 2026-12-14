@@ -87,6 +87,8 @@ For a minor or major release, select **Run workflow → main** and choose
 a major release on merge, set both version manifests to the intended major in
 the PR. If a release fails after reserving a tag, use **Re-run all jobs** on
 that same run; it keeps the version and publishes only to the missing registry.
+If the verification step times out, check its log for the separate npm and
+JSR results: a failed check is different from a version that is not yet visible.
 An older revision is never released after a newer revision has published.
 
 Initial setup: configure the npm package `klaim` to trust repository

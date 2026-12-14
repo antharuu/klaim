@@ -151,18 +151,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          found="$(mktemp)"
-          for attempt in {1..12}; do
-            : > "$found"
-            GITHUB_OUTPUT="$found" node scripts/release-plan.mjs probe "$VERSION"
-            if grep -qx 'npm=true' "$found" && grep -qx 'jsr=true' "$found"; then
-              tag="v$VERSION"
-              if ! gh release view "$tag" --json isDraft --jq '.isDraft == false' | grep -qx true; then
-                gh release create "$tag" --verify-tag --generate-notes --title "Klaim $VERSION"
-              fi
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "::error::Version not yet visible on both registries. Rerun all jobs to resume $VERSION."
-          exit 1
+          node scripts/release-plan.mjs confirm "$VERSION" || exit 1
+          tag="v$VERSION"
+          if ! gh release view "$tag" --json isDraft --jq '.isDraft == false' | grep -qx true; then
+            gh release create "$tag" --verify-tag --generate-notes --title "Klaim $VERSION"
+          fi

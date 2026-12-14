@@ -25,26 +25,55 @@ export function nextVersion(current, published, mode) {
 const marker = id => `Klaim release run ${id}`;
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 
-async function json(url) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-            const response = await fetch(url, { signal: AbortSignal.timeout(15000), cache: 'no-store' });
-            if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
-            return await response.json();
-        } catch (error) {
-            if (attempt === 2) throw error;
-            await new Promise(resolve => setTimeout(resolve, 2000));
-        }
+const registries = {
+    npm: 'https://registry.npmjs.org/klaim',
+    jsr: 'https://jsr.io/@antharuu/klaim/meta.json'
+};
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function readRegistry(name, request = fetch) {
+    const response = await request(registries[name], { signal: AbortSignal.timeout(15000), cache: 'no-store' });
+    if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`);
+    const metadata = await response.json();
+    if (!metadata?.versions || typeof metadata.versions !== 'object' || Array.isArray(metadata.versions)) {
+        throw new Error(`${name}: unexpected registry metadata`);
     }
+    return metadata.versions;
 }
 
 export async function registryVersions() {
-    const [npm, jsr] = await Promise.all([
-        json('https://registry.npmjs.org/klaim'),
-        json('https://jsr.io/@antharuu/klaim/meta.json')
-    ]);
-    if (!npm.versions || !jsr.versions) throw new Error('Unexpected registry metadata.');
-    return { npm: npm.versions, jsr: jsr.versions };
+    // Planning and pre-publish checks still fail closed if either registry is unavailable.
+    const readWithRetry = async name => {
+        for (let attempt = 0; ; attempt++) {
+            try {
+                return await readRegistry(name);
+            } catch (error) {
+                if (attempt === 2) throw error;
+                await pause(2000);
+            }
+        }
+    };
+    const [npm, jsr] = await Promise.all(['npm', 'jsr'].map(readWithRetry));
+    return { npm, jsr };
+}
+
+export async function confirmRegistryVisibility(version, {
+    request = fetch, wait = pause, report = console.log, attempts = 12
+} = {}) {
+    if (!stable.test(version)) throw new Error('Invalid package version.');
+    let summary;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+        const results = await Promise.allSettled(['npm', 'jsr'].map(name => readRegistry(name, request)));
+        const describe = result => result.status === 'rejected' ? 'check failed'
+            : Boolean(result.value[version]) ? 'visible' : 'not visible';
+        const [npm, jsr] = results.map(describe);
+        summary = `npm: ${npm}; JSR: ${jsr}`;
+        report(`Visibility for v${version} (attempt ${attempt}/${attempts}): ${summary}`);
+        // Require two fresh successful observations in the same round.
+        if (npm === 'visible' && jsr === 'visible') return;
+        if (attempt < attempts) await wait(10000);
+    }
+    throw new Error(`Could not confirm v${version} on both registries (${summary}). Re-run all jobs to resume this release.`);
 }
 
 export function prepareVersion(version) {
@@ -60,13 +89,14 @@ export function prepareVersion(version) {
 async function github() {
     const [action, input = 'auto'] = process.argv.slice(2);
     if (action === 'version') return prepareVersion(input);
+    if (action === 'confirm') return confirmRegistryVisibility(input);
     if (action === 'probe') {
         if (!stable.test(input)) throw new Error('Invalid package version.');
         const { npm, jsr } = await registryVersions();
         appendFileSync(process.env.GITHUB_OUTPUT, `npm=${Boolean(npm[input])}\njsr=${Boolean(jsr[input])}\n`);
         return;
     }
-    if (action !== 'plan') throw new Error('Expected plan, probe, or version.');
+    if (action !== 'plan') throw new Error('Expected plan, probe, confirm, or version.');
     const current = JSON.parse(readFileSync('package.json', 'utf8')).version;
     const deno = JSON.parse(readFileSync('deno.json', 'utf8')).version;
     if (current !== deno || !stable.test(current)) throw new Error('npm and Deno manifest versions must match.');
