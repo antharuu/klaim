@@ -554,7 +554,7 @@ When several callers trigger the exact same **GET** request while a first call f
 
 This only ever applies to `GET` requests. Mutating methods (`POST`, `PUT`, `PATCH`, `DELETE`) always hit the network, since sharing or replaying a write between callers would be incorrect.
 
-⚠️ **Note**: cancelling a call via `.cancel()` (see [Request Cancellation](#request-cancellation)) aborts the shared in-flight request, which also rejects every other caller currently coalesced onto that same GET. Avoid cancelling calls you expect other code to be relying on concurrently.
+Cancelling one caller with [`.cancel()`](#request-cancellation) rejects only that caller. Other callers sharing the GET still receive its result. Klaim cancels the shared operation only once no callers are waiting for it. GET calls with an explicit `config.signal` (for example, from a `before` hook) are not shared.
 
 ```typescript
 Api.create("api", "https://api.example.com", () => {

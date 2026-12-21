@@ -54,6 +54,26 @@ describe("Request Deduplication", () => {
         expect(fetchCallCount).toBe(1);
     });
 
+    it("does not cancel other callers sharing the GET", async () => {
+        const apiName = "testDedupCancellation";
+        Api.create(apiName, "https://example.com", () => {
+            Route.get("users", "/users");
+        });
+
+        const cancelledCall = Klaim[apiName].users();
+        const remainingCall = Klaim[apiName].users();
+
+        expect(fetchCallCount).toBe(1);
+
+        const cancellation = expect(cancelledCall).rejects.toMatchObject({ name: "CancelledError" });
+        cancelledCall.cancel();
+        await cancellation;
+
+        resolveNextFetch({ id: 1 });
+        await expect(remainingCall).resolves.toEqual({ id: 1 });
+        expect(fetchCallCount).toBe(1);
+    });
+
     it("does not dedupe GET requests with different params", async () => {
         const apiName = "testDedupApi2";
         Api.create(apiName, "https://example.com", () => {
